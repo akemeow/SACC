@@ -6,31 +6,82 @@ Mac Silicon対応 PyQt6デスクトップアプリ
 
 import sys
 import json
+import socket
 import subprocess
 import requests
+from pathlib import Path
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QSlider, QLineEdit, QFrame,
-    QGridLayout, QStatusBar, QSizePolicy, QSpacerItem, QScrollArea
+    QGridLayout, QStatusBar, QSizePolicy, QSpacerItem, QScrollArea,
+    QDialog, QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox,
+    QDialogButtonBox,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QSize
 from PyQt6.QtGui import QFont, QColor, QPalette, QIcon, QFontDatabase
 
-# ── カメラ定義 ──────────────────────────────────────────
-CAMERAS = [
-    {"id": "ceiling",  "name": "天井カメラ",     "icon": "⬆",  "url": "http://192.168.0.23:5000"},
-    {"id": "player1",  "name": "手牌 P1",        "icon": "🀄",  "url": "http://192.168.0.23:5001"},
-    {"id": "player2",  "name": "手牌 P2",        "icon": "🀄",  "url": "http://192.168.0.23:5002"},
-    {"id": "player3",  "name": "手牌 P3",        "icon": "🀄",  "url": "http://192.168.0.23:5003"},
-    {"id": "player4",  "name": "手牌 P4",        "icon": "🀄",  "url": "http://192.168.0.23:5004"},
-]
+# ── 設定ファイル ─────────────────────────────────────────
+CONFIG_PATH = Path.home() / ".pi_camera_controller.json"
+
+DEFAULT_CONFIG: dict = {
+    "mac_ip":      "192.168.10.101",
+    "srt_port":    50050,
+    "srt_latency": 80,
+    "rtsp_port":   8554,
+    "rtsp_path":   "camera",
+    "cameras": [
+        {"id": "ceiling", "name": "天井カメラ", "icon": "⬆",  "url": "http://192.168.10.102:5000"},
+        {"id": "player1", "name": "手牌 P1",   "icon": "🀄", "url": "http://192.168.10.102:5000"},
+        {"id": "player2", "name": "手牌 P2",   "icon": "🀄", "url": "http://192.168.10.102:5000"},
+        {"id": "player3", "name": "手牌 P3",   "icon": "🀄", "url": "http://192.168.10.102:5000"},
+        {"id": "player4", "name": "手牌 P4",   "icon": "🀄", "url": "http://192.168.10.102:5000"},
+    ],
+}
+
+
+def load_config() -> dict:
+    if CONFIG_PATH.exists():
+        try:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            cfg = dict(DEFAULT_CONFIG)
+            cfg.update(data)
+            return cfg
+        except Exception:
+            pass
+    return dict(DEFAULT_CONFIG)
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_PATH.write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def detect_local_ip(target_ip: str) -> str:
+    """ターゲットIPへのルートに使うローカルIPを取得"""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(1)
+        s.connect((target_ip, 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return ""
+
+
+# 起動時設定ロード
+_cfg            = load_config()
+CAMERAS         = _cfg["cameras"]
+SRT_LISTEN_PORT = _cfg["srt_port"]
+SRT_LATENCY     = _cfg["srt_latency"]
+MAC_IP          = _cfg["mac_ip"]
+RTSP_PORT       = _cfg["rtsp_port"]
+RTSP_PATH       = _cfg["rtsp_path"]
 
 RESOLUTIONS = ["1920x1080", "3840x2160", "2560x1440", "1280x720", "640x480", "320x240"]
-
-# SRT受信設定
-SRT_LISTEN_PORT = 8090
-SRT_LATENCY     = 80
-MAC_IP          = "0.0.0.0"
 
 # ── カラーパレット ──────────────────────────────────────
 C = {
@@ -61,26 +112,6 @@ QLabel {{
     background: transparent;
 }}
 
-/* カメラリストボタン */
-QPushButton.camera-btn {{
-    background: {C['panel']};
-    border: 1px solid {C['border']};
-    border-radius: 10px;
-    color: {C['text']};
-    text-align: left;
-    padding: 12px 16px;
-    font-size: 13px;
-}}
-QPushButton.camera-btn:hover {{
-    background: {C['hover']};
-    border-color: {C['accent']};
-}}
-QPushButton.camera-btn:checked {{
-    background: {C['selected']};
-    border-color: {C['accent']};
-    border-width: 2px;
-}}
-
 /* アクションボタン */
 QPushButton.action-btn {{
     background: transparent;
@@ -96,50 +127,6 @@ QPushButton.action-btn:hover {{
     background: {C['hover']};
     border-color: {C['accent']};
     color: {C['accent']};
-}}
-
-/* START ボタン */
-QPushButton.start-btn {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 #00C47A, stop:1 #00FF88);
-    border: none;
-    border-radius: 10px;
-    color: #001A0F;
-    font-size: 14px;
-    font-weight: 700;
-    padding: 12px 24px;
-    min-height: 44px;
-    letter-spacing: 1px;
-}}
-QPushButton.start-btn:hover {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 #00FF88, stop:1 #00C47A);
-}}
-QPushButton.start-btn:disabled {{
-    background: {C['border']};
-    color: {C['muted']};
-}}
-
-/* STOP ボタン */
-QPushButton.stop-btn {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 #CC1F3A, stop:1 #FF3B5C);
-    border: none;
-    border-radius: 10px;
-    color: #FFF;
-    font-size: 14px;
-    font-weight: 700;
-    padding: 12px 24px;
-    min-height: 44px;
-    letter-spacing: 1px;
-}}
-QPushButton.stop-btn:hover {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-        stop:0 #FF3B5C, stop:1 #CC1F3A);
-}}
-QPushButton.stop-btn:disabled {{
-    background: {C['border']};
-    color: {C['muted']};
 }}
 
 /* Ping ボタン */
@@ -252,7 +239,54 @@ QScrollBar::handle:vertical {{
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
 }}
+
+/* テーブル */
+QTableWidget {{
+    background: {C['panel']};
+    border: 1px solid {C['border']};
+    border-radius: 6px;
+    gridline-color: {C['border']};
+    color: {C['text']};
+    font-size: 12px;
+}}
+QTableWidget::item {{
+    padding: 6px 8px;
+    border: none;
+}}
+QTableWidget::item:selected {{
+    background: {C['selected']};
+    color: {C['accent']};
+}}
+QHeaderView::section {{
+    background: {C['bg']};
+    color: {C['muted']};
+    border: none;
+    border-bottom: 1px solid {C['border']};
+    padding: 6px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}}
+
+/* ダイアログボタン */
+QDialogButtonBox QPushButton {{
+    background: transparent;
+    border: 1.5px solid {C['border']};
+    border-radius: 8px;
+    color: {C['text']};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 20px;
+    min-height: 34px;
+    min-width: 80px;
+}}
+QDialogButtonBox QPushButton:hover {{
+    border-color: {C['accent']};
+    color: {C['accent']};
+    background: rgba(0,212,255,0.06);
+}}
 """
+
 
 # ── HTTP Worker ─────────────────────────────────────────
 class ApiWorker(QThread):
@@ -293,10 +327,7 @@ class StatusDot(QLabel):
         self.set_unknown()
 
     def _style(self, color):
-        self.setStyleSheet(f"""
-            background: {color};
-            border-radius: 5px;
-        """)
+        self.setStyleSheet(f"background: {color}; border-radius: 5px;")
 
     def set_online(self):   self._style(C['green'])
     def set_offline(self):  self._style(C['red'])
@@ -304,7 +335,7 @@ class StatusDot(QLabel):
     def set_unknown(self):  self._style(C['muted'])
 
 
-# ── セクションラベル ────────────────────────────────────
+# ── ヘルパー ────────────────────────────────────────────
 def section_label(text):
     lbl = QLabel(text.upper())
     lbl.setStyleSheet(f"""
@@ -312,8 +343,7 @@ def section_label(text):
         font-size: 10px;
         font-weight: 700;
         letter-spacing: 2px;
-        padding: 0;
-        margin: 0;
+        padding: 0; margin: 0;
     """)
     return lbl
 
@@ -323,6 +353,31 @@ def separator():
     line.setFrameShape(QFrame.Shape.HLine)
     line.setStyleSheet(f"color: {C['border']}; background: {C['border']}; max-height: 1px;")
     return line
+
+
+def _ghost_btn(text, color=None):
+    """共通のゴーストスタイルボタン"""
+    btn = QPushButton(text)
+    c = color or C['border']
+    tc = color or C['text']
+    btn.setStyleSheet(f"""
+        QPushButton {{
+            background: transparent;
+            border: 1.5px solid {c};
+            border-radius: 8px;
+            color: {tc};
+            font-size: 12px;
+            font-weight: 600;
+            padding: 7px 14px;
+            min-height: 32px;
+        }}
+        QPushButton:hover {{
+            background: rgba(0,212,255,0.08);
+            border-color: {C['accent']};
+            color: {C['accent']};
+        }}
+    """)
+    return btn
 
 
 # ── カメラリストアイテム ────────────────────────────────
@@ -345,16 +400,10 @@ class CameraItem(QWidget):
         name_lbl = QLabel(cam_info["name"])
         name_lbl.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {C['text']};")
         layout.addWidget(name_lbl)
-
         layout.addStretch()
 
         self.stream_badge = QLabel("● LIVE")
-        self.stream_badge.setStyleSheet(f"""
-            color: {C['green']};
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 1px;
-        """)
+        self.stream_badge.setStyleSheet(f"color: {C['green']}; font-size: 10px; font-weight: 700; letter-spacing: 1px;")
         self.stream_badge.hide()
         layout.addWidget(self.stream_badge)
 
@@ -381,13 +430,189 @@ class CameraItem(QWidget):
         self._update_style()
 
     def set_streaming(self, v):
-        if v:
-            self.stream_badge.show()
-        else:
-            self.stream_badge.hide()
+        self.stream_badge.setVisible(v)
 
     def mousePressEvent(self, e):
         self.clicked.emit(self.cam)
+
+
+# ── 設定ダイアログ ──────────────────────────────────────
+class SettingsDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("設定")
+        self.setMinimumSize(640, 520)
+        self.resize(700, 580)
+        self._cfg = load_config()
+        self._build_ui()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(0)
+
+        # ── NETWORK ───────────────────────────────────
+        root.addWidget(section_label("Network"))
+        root.addSpacing(10)
+
+        net_grid = QGridLayout()
+        net_grid.setSpacing(10)
+        net_grid.setColumnStretch(1, 1)
+
+        # Mac IP
+        net_grid.addWidget(self._field_label("Mac IP"), 0, 0)
+        self.mac_ip_edit = QLineEdit(self._cfg["mac_ip"])
+        net_grid.addWidget(self.mac_ip_edit, 0, 1)
+        auto_btn = _ghost_btn("自動検出", C['accent'])
+        auto_btn.setFixedWidth(90)
+        auto_btn.clicked.connect(self._detect_ip)
+        net_grid.addWidget(auto_btn, 0, 2)
+
+        # SRT ポート
+        net_grid.addWidget(self._field_label("SRT ポート"), 1, 0)
+        self.srt_port_edit = QLineEdit(str(self._cfg["srt_port"]))
+        self.srt_port_edit.setMaximumWidth(120)
+        net_grid.addWidget(self.srt_port_edit, 1, 1)
+
+        # SRT レイテンシ
+        net_grid.addWidget(self._field_label("SRT レイテンシ (ms)"), 2, 0)
+        self.srt_lat_edit = QLineEdit(str(self._cfg["srt_latency"]))
+        self.srt_lat_edit.setMaximumWidth(120)
+        net_grid.addWidget(self.srt_lat_edit, 2, 1)
+
+        # RTSP ポート
+        net_grid.addWidget(self._field_label("RTSP ポート"), 3, 0)
+        self.rtsp_port_edit = QLineEdit(str(self._cfg["rtsp_port"]))
+        self.rtsp_port_edit.setMaximumWidth(120)
+        net_grid.addWidget(self.rtsp_port_edit, 3, 1)
+
+        # RTSP パス
+        net_grid.addWidget(self._field_label("RTSP パス"), 4, 0)
+        self.rtsp_path_edit = QLineEdit(self._cfg["rtsp_path"])
+        self.rtsp_path_edit.setMaximumWidth(200)
+        net_grid.addWidget(self.rtsp_path_edit, 4, 1)
+
+        root.addLayout(net_grid)
+        root.addSpacing(20)
+        root.addWidget(separator())
+        root.addSpacing(16)
+
+        # ── CAMERAS ───────────────────────────────────
+        root.addWidget(section_label("Cameras"))
+        root.addSpacing(10)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["ID", "名前", "アイコン", "API URL"])
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setAlternatingRowColors(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+
+        for cam in self._cfg["cameras"]:
+            self._add_row(cam)
+
+        root.addWidget(self.table, 1)
+        root.addSpacing(8)
+
+        # テーブル操作ボタン
+        tbl_btns = QHBoxLayout()
+        tbl_btns.setSpacing(8)
+        add_btn = _ghost_btn("＋ 追加")
+        add_btn.clicked.connect(self._add_camera)
+        tbl_btns.addWidget(add_btn)
+        del_btn = _ghost_btn("－ 削除", C['red'])
+        del_btn.clicked.connect(self._remove_camera)
+        tbl_btns.addWidget(del_btn)
+        tbl_btns.addStretch()
+        root.addLayout(tbl_btns)
+        root.addSpacing(20)
+        root.addWidget(separator())
+        root.addSpacing(16)
+
+        # ── ダイアログボタン ──────────────────────────
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save |
+            QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.button(QDialogButtonBox.StandardButton.Save).setText("保存")
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("キャンセル")
+        btns.accepted.connect(self._save)
+        btns.rejected.connect(self.reject)
+        root.addWidget(btns)
+
+    def _field_label(self, text):
+        lbl = QLabel(text)
+        lbl.setStyleSheet(f"font-size: 12px; color: {C['muted']}; font-weight: 600; min-width: 160px;")
+        return lbl
+
+    def _add_row(self, cam: dict):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        self.table.setItem(row, 0, QTableWidgetItem(cam.get("id", "")))
+        self.table.setItem(row, 1, QTableWidgetItem(cam.get("name", "")))
+        self.table.setItem(row, 2, QTableWidgetItem(cam.get("icon", "📷")))
+        self.table.setItem(row, 3, QTableWidgetItem(cam.get("url", "")))
+
+    def _add_camera(self):
+        self._add_row({"id": "camera", "name": "新規カメラ", "icon": "📷", "url": "http://192.168.10.102:5000"})
+        self.table.scrollToBottom()
+        self.table.selectRow(self.table.rowCount() - 1)
+
+    def _remove_camera(self):
+        rows = sorted({i.row() for i in self.table.selectedItems()}, reverse=True)
+        for r in rows:
+            self.table.removeRow(r)
+
+    def _detect_ip(self):
+        """Pi URLからターゲットIPを抽出して自動検出"""
+        cameras = self._cfg["cameras"]
+        target = "192.168.10.102"
+        if cameras:
+            url = cameras[0].get("url", "")
+            target = url.replace("http://", "").split(":")[0]
+        ip = detect_local_ip(target)
+        if ip:
+            self.mac_ip_edit.setText(ip)
+            self.mac_ip_edit.setStyleSheet(
+                f"background: {C['panel']}; border: 1px solid {C['green']}; border-radius: 8px; color: {C['green']}; font-size: 13px; padding: 8px 12px; min-height: 36px;"
+            )
+        else:
+            QMessageBox.warning(self, "検出失敗", f"{target} に接続できませんでした。\nIPアドレスを手動で入力してください。")
+
+    def _save(self):
+        try:
+            srt_port  = int(self.srt_port_edit.text().strip())
+            srt_lat   = int(self.srt_lat_edit.text().strip())
+            rtsp_port = int(self.rtsp_port_edit.text().strip())
+        except ValueError:
+            QMessageBox.warning(self, "入力エラー", "SRT ポート・レイテンシ・RTSP ポートは整数で入力してください")
+            return
+
+        rtsp_path = self.rtsp_path_edit.text().strip() or "camera"
+
+        cameras = []
+        for r in range(self.table.rowCount()):
+            cameras.append({
+                "id":   (self.table.item(r, 0) or QTableWidgetItem("")).text().strip(),
+                "name": (self.table.item(r, 1) or QTableWidgetItem("")).text().strip(),
+                "icon": (self.table.item(r, 2) or QTableWidgetItem("📷")).text().strip(),
+                "url":  (self.table.item(r, 3) or QTableWidgetItem("")).text().strip(),
+            })
+
+        cfg = {
+            "mac_ip":      self.mac_ip_edit.text().strip(),
+            "srt_port":    srt_port,
+            "srt_latency": srt_lat,
+            "rtsp_port":   rtsp_port,
+            "rtsp_path":   rtsp_path,
+            "cameras":     cameras,
+        }
+        save_config(cfg)
+        self.accept()
 
 
 # ── メインウィンドウ ────────────────────────────────────
@@ -398,20 +623,22 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 800)
         self.resize(1000, 900)
 
-        self.current_cam = None
-        self.cam_items = {}
-        self.cam_states = {c["id"]: {"streaming": False, "url": c["url"]} for c in CAMERAS}
-        self._workers = []
+        self.current_cam   = None
+        self.cam_items     = {}
+        self.cam_states    = {c["id"]: {"streaming": False, "url": c["url"]} for c in CAMERAS}
+        self._workers      = []
+        self._current_mode = "srt"
 
-        # ズームデバウンスタイマー
         self._zoom_timer = QTimer()
         self._zoom_timer.setSingleShot(True)
         self._zoom_timer.timeout.connect(self._apply_zoom)
 
         self._build_ui()
         self.setStyleSheet(STYLE)
-        self._select_camera(CAMERAS[0])
+        if CAMERAS:
+            self._select_camera(CAMERAS[0])
 
+    # ── UI構築 ──────────────────────────────────────────
     def _build_ui(self):
         root = QWidget()
         self.setCentralWidget(root)
@@ -427,15 +654,8 @@ class MainWindow(QMainWindow):
         sb_layout.setContentsMargins(12, 20, 12, 20)
         sb_layout.setSpacing(6)
 
-        # タイトル
         title = QLabel("CAMERA\nCONTROL")
-        title.setStyleSheet(f"""
-            font-size: 18px;
-            font-weight: 800;
-            color: {C['accent']};
-            letter-spacing: 3px;
-            line-height: 1.2;
-        """)
+        title.setStyleSheet(f"font-size: 18px; font-weight: 800; color: {C['accent']}; letter-spacing: 3px; line-height: 1.2;")
         sb_layout.addWidget(title)
         sb_layout.addSpacing(4)
 
@@ -448,32 +668,53 @@ class MainWindow(QMainWindow):
         sb_layout.addWidget(section_label("Cameras"))
         sb_layout.addSpacing(8)
 
-        # カメラリスト
-        for cam in CAMERAS:
-            item = CameraItem(cam)
-            item.clicked.connect(self._select_camera)
-            self.cam_items[cam["id"]] = item
-            sb_layout.addWidget(item)
+        # カメラリスト（動的に追加できるようにlayout参照を保持）
+        self._cam_list_layout = QVBoxLayout()
+        self._cam_list_layout.setSpacing(6)
+        self._build_camera_list()
+        sb_layout.addLayout(self._cam_list_layout)
 
         sb_layout.addStretch()
         sb_layout.addWidget(separator())
         sb_layout.addSpacing(8)
 
-        # バージョン
-        ver = QLabel("v1.0.0")
+        # 設定ボタン
+        settings_btn = QPushButton("⚙  設定")
+        settings_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                border: 1px solid {C['border']};
+                border-radius: 8px;
+                color: {C['muted']};
+                font-size: 12px;
+                font-weight: 600;
+                padding: 8px 12px;
+                text-align: left;
+            }}
+            QPushButton:hover {{
+                border-color: {C['accent']};
+                color: {C['accent']};
+                background: rgba(0,212,255,0.06);
+            }}
+        """)
+        settings_btn.clicked.connect(self._open_settings)
+        sb_layout.addWidget(settings_btn)
+        sb_layout.addSpacing(6)
+
+        ver = QLabel("v1.1.0")
         ver.setStyleSheet(f"font-size: 10px; color: {C['muted']}; text-align: center;")
         ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sb_layout.addWidget(ver)
 
         root_layout.addWidget(sidebar)
 
-        # ── メインパネル（スクロール対応）────────────
+        # ── メインパネル ─────────────────────────────
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         scroll_area.setStyleSheet(f"background: {C['bg']}; border: none;")
 
-        main_panel = QWidget()
+        main_panel  = QWidget()
         main_layout = QVBoxLayout(main_panel)
         main_layout.setContentsMargins(32, 28, 32, 24)
         main_layout.setSpacing(0)
@@ -481,12 +722,7 @@ class MainWindow(QMainWindow):
         # ヘッダー
         header = QHBoxLayout()
         self.cam_title = QLabel("—")
-        self.cam_title.setStyleSheet(f"""
-            font-size: 22px;
-            font-weight: 700;
-            color: {C['text']};
-            letter-spacing: 0.5px;
-        """)
+        self.cam_title.setStyleSheet(f"font-size: 22px; font-weight: 700; color: {C['text']}; letter-spacing: 0.5px;")
         header.addWidget(self.cam_title)
         header.addStretch()
 
@@ -508,63 +744,27 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(separator())
         main_layout.addSpacing(24)
 
-        # ── URL セクション ────────────────────────────
+        # ── Connection ────────────────────────────────
         main_layout.addWidget(section_label("Connection"))
         main_layout.addSpacing(12)
 
         url_row = QHBoxLayout()
         url_row.setSpacing(8)
-
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("http://192.168.1.10:5000")
+        self.url_input.setPlaceholderText("http://192.168.10.102:5000")
         url_row.addWidget(self.url_input, 1)
 
-        self.ping_btn = QPushButton("PING")
-        self.ping_btn.setProperty("class", "ping-btn")
-        self.ping_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: 1.5px solid {C['accent']};
-                border-radius: 8px;
-                color: {C['accent']};
-                font-size: 12px;
-                font-weight: 700;
-                padding: 8px 16px;
-                min-height: 36px;
-                letter-spacing: 1px;
-            }}
-            QPushButton:hover {{
-                background: rgba(0, 212, 255, 0.12);
-            }}
-        """)
+        self.ping_btn = _ghost_btn("PING", C['accent'])
         self.ping_btn.clicked.connect(self._ping)
         url_row.addWidget(self.ping_btn)
 
-        self.save_url_btn = QPushButton("保存")
-        self.save_url_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: 1.5px solid {C['border']};
-                border-radius: 8px;
-                color: {C['text']};
-                font-size: 12px;
-                font-weight: 600;
-                padding: 8px 16px;
-                min-height: 36px;
-            }}
-            QPushButton:hover {{
-                border-color: {C['accent']};
-                color: {C['accent']};
-                background: rgba(0,212,255,0.06);
-            }}
-        """)
+        self.save_url_btn = _ghost_btn("保存")
         self.save_url_btn.clicked.connect(self._save_url)
         url_row.addWidget(self.save_url_btn)
-
         main_layout.addLayout(url_row)
         main_layout.addSpacing(12)
 
-        # Mac IP行
+        # Mac IP 行
         mac_row = QHBoxLayout()
         mac_row.setSpacing(8)
 
@@ -574,37 +774,35 @@ class MainWindow(QMainWindow):
         mac_row.addWidget(mac_label)
 
         self.mac_ip_input = QLineEdit()
-        self.mac_ip_input.setPlaceholderText("192.168.0.24")
-        self.mac_ip_input.setText("192.168.0.24")
+        self.mac_ip_input.setPlaceholderText("192.168.10.101")
+        self.mac_ip_input.setText(MAC_IP)
         mac_row.addWidget(self.mac_ip_input, 1)
 
-        self.apply_mac_ip_btn = QPushButton("Piに送信")
-        self.apply_mac_ip_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: 1.5px solid {C['accent']};
-                border-radius: 8px;
-                color: {C['accent']};
-                font-size: 12px;
-                font-weight: 600;
-                padding: 8px 16px;
-                min-height: 36px;
-            }}
-            QPushButton:hover {{
-                background: rgba(0, 212, 255, 0.12);
-            }}
-        """)
+        self.apply_mac_ip_btn = _ghost_btn("Pi に送信", C['accent'])
         self.apply_mac_ip_btn.clicked.connect(self._apply_mac_ip)
         mac_row.addWidget(self.apply_mac_ip_btn)
-
         main_layout.addLayout(mac_row)
         main_layout.addSpacing(28)
         main_layout.addWidget(separator())
         main_layout.addSpacing(24)
 
-        # ── ストリーム制御 ────────────────────────────
+        # ── Stream Control ────────────────────────────
         main_layout.addWidget(section_label("Stream Control"))
         main_layout.addSpacing(12)
+
+        # モード切替
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(0)
+        self.srt_mode_btn  = self._make_mode_btn("SRT")
+        self.rtsp_mode_btn = self._make_mode_btn("RTSP")
+        self.srt_mode_btn.clicked.connect(lambda: self._set_mode("srt"))
+        self.rtsp_mode_btn.clicked.connect(lambda: self._set_mode("rtsp"))
+        mode_row.addWidget(self.srt_mode_btn)
+        mode_row.addWidget(self.rtsp_mode_btn)
+        mode_row.addStretch()
+        main_layout.addLayout(mode_row)
+        main_layout.addSpacing(12)
+        self._update_mode_btns()
 
         stream_row = QHBoxLayout()
         stream_row.setSpacing(12)
@@ -612,25 +810,15 @@ class MainWindow(QMainWindow):
         self.start_btn = QPushButton("▶  START")
         self.start_btn.setStyleSheet(f"""
             QPushButton {{
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                    stop:0 #00C47A, stop:1 #00FF88);
-                border: none;
-                border-radius: 10px;
-                color: #001A0F;
-                font-size: 14px;
-                font-weight: 700;
-                padding: 12px 32px;
-                min-height: 44px;
-                letter-spacing: 1px;
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #00C47A, stop:1 #00FF88);
+                border: none; border-radius: 10px;
+                color: #001A0F; font-size: 14px; font-weight: 700;
+                padding: 12px 32px; min-height: 44px; letter-spacing: 1px;
             }}
             QPushButton:hover {{
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                    stop:0 #00FF88, stop:1 #00C47A);
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #00FF88, stop:1 #00C47A);
             }}
-            QPushButton:disabled {{
-                background: {C['border']};
-                color: {C['muted']};
-            }}
+            QPushButton:disabled {{ background: {C['border']}; color: {C['muted']}; }}
         """)
         self.start_btn.clicked.connect(self._start_stream)
         stream_row.addWidget(self.start_btn)
@@ -639,125 +827,94 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.stop_btn.setStyleSheet(f"""
             QPushButton {{
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                    stop:0 #CC1F3A, stop:1 #FF3B5C);
-                border: none;
-                border-radius: 10px;
-                color: #FFF;
-                font-size: 14px;
-                font-weight: 700;
-                padding: 12px 32px;
-                min-height: 44px;
-                letter-spacing: 1px;
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #CC1F3A, stop:1 #FF3B5C);
+                border: none; border-radius: 10px;
+                color: #FFF; font-size: 14px; font-weight: 700;
+                padding: 12px 32px; min-height: 44px; letter-spacing: 1px;
             }}
             QPushButton:hover {{
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                    stop:0 #FF3B5C, stop:1 #CC1F3A);
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #FF3B5C, stop:1 #CC1F3A);
             }}
-            QPushButton:disabled {{
-                background: {C['border']};
-                color: {C['muted']};
-            }}
+            QPushButton:disabled {{ background: {C['border']}; color: {C['muted']}; }}
         """)
         self.stop_btn.clicked.connect(self._stop_stream)
         stream_row.addWidget(self.stop_btn)
-
         stream_row.addStretch()
 
         self.stream_status = QLabel("● OFFLINE")
         self.stream_status.setStyleSheet(f"font-size: 12px; color: {C['muted']}; font-weight: 700; letter-spacing: 1px;")
         stream_row.addWidget(self.stream_status)
-
         main_layout.addLayout(stream_row)
         main_layout.addSpacing(12)
 
-        # SRT URL表示（クリックでコピー）
-        self.srt_url_label = QLabel("SRT: —")
+        # ストリームURL表示
+        self.srt_url_label = QLabel("URL: —")
         self.srt_url_label.setStyleSheet(f"""
-            font-size: 11px;
-            color: {C['muted']};
-            background: {C['panel']};
-            border: 1px solid {C['border']};
-            border-radius: 6px;
-            padding: 6px 10px;
+            font-size: 11px; color: {C['muted']};
+            background: {C['panel']}; border: 1px solid {C['border']};
+            border-radius: 6px; padding: 6px 10px;
         """)
-        self.srt_url_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.srt_url_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.srt_url_label.setCursor(Qt.CursorShape.IBeamCursor)
         self.srt_url_label.setToolTip("クリックして選択 → Cmd+C でコピー")
         main_layout.addWidget(self.srt_url_label)
-
         main_layout.addSpacing(16)
         main_layout.addWidget(separator())
         main_layout.addSpacing(24)
 
-        # ── 画質・解像度 ──────────────────────────────
+        # ── Image Settings ────────────────────────────
         main_layout.addWidget(section_label("Image Settings"))
         main_layout.addSpacing(12)
+
+        _apply_style = f"""
+            QPushButton {{
+                background: transparent; border: 1.5px solid {C['border']};
+                border-radius: 8px; color: {C['text']};
+                font-size: 12px; font-weight: 600;
+                padding: 6px 14px; min-height: 32px;
+            }}
+            QPushButton:hover {{
+                border-color: {C['accent2']}; color: {C['accent2']};
+                background: rgba(255,107,53,0.08);
+            }}
+        """
 
         settings_grid = QGridLayout()
         settings_grid.setSpacing(16)
         settings_grid.setColumnStretch(1, 1)
-        settings_grid.setColumnStretch(3, 1)
+
+        _lbl = lambda t: (lambda l: (l.setStyleSheet(f"font-size: 12px; color: {C['muted']}; font-weight: 600;"), l)[1])(QLabel(t))
 
         # 解像度
-        res_label = QLabel("解像度")
-        res_label.setStyleSheet(f"font-size: 12px; color: {C['muted']}; font-weight: 600;")
-        settings_grid.addWidget(res_label, 0, 0)
-
+        settings_grid.addWidget(_lbl("解像度"), 0, 0)
         self.res_combo = QComboBox()
         for r in RESOLUTIONS:
             self.res_combo.addItem(r)
         settings_grid.addWidget(self.res_combo, 0, 1)
-
         self.apply_res_btn = QPushButton("適用")
-        self.apply_res_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: 1.5px solid {C['border']};
-                border-radius: 8px;
-                color: {C['text']};
-                font-size: 12px;
-                font-weight: 600;
-                padding: 6px 14px;
-                min-height: 32px;
-            }}
-            QPushButton:hover {{
-                border-color: {C['accent2']};
-                color: {C['accent2']};
-                background: rgba(255,107,53,0.08);
-            }}
-        """)
+        self.apply_res_btn.setStyleSheet(_apply_style)
         self.apply_res_btn.clicked.connect(self._apply_resolution)
         settings_grid.addWidget(self.apply_res_btn, 0, 2)
 
         # フレームレート
-        fps_label = QLabel("フレームレート")
-        fps_label.setStyleSheet(f"font-size: 12px; color: {C['muted']}; font-weight: 600;")
-        settings_grid.addWidget(fps_label, 1, 0)
-
+        settings_grid.addWidget(_lbl("フレームレート"), 1, 0)
         self.fps_combo = QComboBox()
         for fps in ["30fps", "60fps", "15fps", "10fps"]:
             self.fps_combo.addItem(fps)
         settings_grid.addWidget(self.fps_combo, 1, 1)
-
         self.apply_fps_btn = QPushButton("適用")
-        self.apply_fps_btn.setStyleSheet(self.apply_res_btn.styleSheet())
+        self.apply_fps_btn.setStyleSheet(_apply_style)
         self.apply_fps_btn.clicked.connect(self._apply_fps)
         settings_grid.addWidget(self.apply_fps_btn, 1, 2)
 
         # ビットレート
-        bitrate_label = QLabel("ビットレート")
-        bitrate_label.setStyleSheet(f"font-size: 12px; color: {C['muted']}; font-weight: 600;")
-        settings_grid.addWidget(bitrate_label, 2, 0)
-
+        settings_grid.addWidget(_lbl("ビットレート"), 2, 0)
         self.bitrate_combo = QComboBox()
         for br in ["8000kbps", "4000kbps", "2000kbps", "1000kbps"]:
             self.bitrate_combo.addItem(br)
         settings_grid.addWidget(self.bitrate_combo, 2, 1)
-
         self.apply_bitrate_btn = QPushButton("適用")
-        self.apply_bitrate_btn.setStyleSheet(self.apply_res_btn.styleSheet())
+        self.apply_bitrate_btn.setStyleSheet(_apply_style)
         self.apply_bitrate_btn.clicked.connect(self._apply_bitrate)
         settings_grid.addWidget(self.apply_bitrate_btn, 2, 2)
 
@@ -766,30 +923,28 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(separator())
         main_layout.addSpacing(24)
 
-        # ── ズーム ────────────────────────────────────
+        # ── Digital Zoom ──────────────────────────────
         main_layout.addWidget(section_label("Digital Zoom"))
         main_layout.addSpacing(12)
 
         zoom_row = QHBoxLayout()
         zoom_row.setSpacing(16)
 
-        zoom_minus = QPushButton("−")
-        zoom_minus.setFixedSize(36, 36)
-        zoom_minus.setStyleSheet(f"""
+        _zoom_btn_style = f"""
             QPushButton {{
-                background: {C['panel']};
-                border: 1px solid {C['border']};
-                border-radius: 8px;
-                color: {C['text']};
-                font-size: 18px;
-                font-weight: 300;
+                background: {C['panel']}; border: 1px solid {C['border']};
+                border-radius: 8px; color: {C['text']};
+                font-size: 18px; font-weight: 300;
             }}
             QPushButton:hover {{
-                border-color: {C['accent']};
-                color: {C['accent']};
+                border-color: {C['accent']}; color: {C['accent']};
                 background: rgba(0,212,255,0.08);
             }}
-        """)
+        """
+
+        zoom_minus = QPushButton("−")
+        zoom_minus.setFixedSize(36, 36)
+        zoom_minus.setStyleSheet(_zoom_btn_style)
         zoom_minus.clicked.connect(lambda: self._adjust_zoom(-10))
         zoom_row.addWidget(zoom_minus)
 
@@ -803,18 +958,14 @@ class MainWindow(QMainWindow):
 
         zoom_plus = QPushButton("+")
         zoom_plus.setFixedSize(36, 36)
-        zoom_plus.setStyleSheet(zoom_minus.styleSheet())
+        zoom_plus.setStyleSheet(_zoom_btn_style)
         zoom_plus.clicked.connect(lambda: self._adjust_zoom(10))
         zoom_row.addWidget(zoom_plus)
 
         self.zoom_label = QLabel("1.0×")
         self.zoom_label.setFixedWidth(44)
         self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.zoom_label.setStyleSheet(f"""
-            font-size: 15px;
-            font-weight: 700;
-            color: {C['accent']};
-        """)
+        self.zoom_label.setStyleSheet(f"font-size: 15px; font-weight: 700; color: {C['accent']};")
         zoom_row.addWidget(self.zoom_label)
 
         main_layout.addLayout(zoom_row)
@@ -828,32 +979,133 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("カメラを選択してください")
 
-    # ── ffplayビューア制御 ─────────────────────────────
+    def _build_camera_list(self):
+        """サイドバーのカメラリストを構築"""
+        for cam in CAMERAS:
+            item = CameraItem(cam)
+            item.clicked.connect(self._select_camera)
+            self.cam_items[cam["id"]] = item
+            self._cam_list_layout.addWidget(item)
+
+    # ── 設定 ────────────────────────────────────────────
+    def _open_settings(self):
+        dlg = SettingsDialog(self)
+        dlg.setStyleSheet(STYLE)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._reload_config()
+
+    def _reload_config(self):
+        global CAMERAS, SRT_LISTEN_PORT, SRT_LATENCY, MAC_IP, RTSP_PORT, RTSP_PATH
+        cfg = load_config()
+        CAMERAS         = cfg["cameras"]
+        SRT_LISTEN_PORT = cfg["srt_port"]
+        SRT_LATENCY     = cfg["srt_latency"]
+        MAC_IP          = cfg["mac_ip"]
+        RTSP_PORT       = cfg["rtsp_port"]
+        RTSP_PATH       = cfg["rtsp_path"]
+
+        # サイドバー再構築
+        while self._cam_list_layout.count():
+            child = self._cam_list_layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+        self.cam_items.clear()
+
+        # 既存ストリーミング状態を引き継ぐ
+        old_states = dict(self.cam_states)
+        self.cam_states = {}
+        for cam in CAMERAS:
+            prev = old_states.get(cam["id"], {})
+            self.cam_states[cam["id"]] = {
+                "streaming": prev.get("streaming", False),
+                "url":       cam["url"],
+            }
+
+        self._build_camera_list()
+
+        # Mac IP 入力欄を更新
+        self.mac_ip_input.setText(MAC_IP)
+
+        # 現在選択カメラを再選択（なければ先頭へ）
+        if self.current_cam and self.current_cam["id"] in self.cam_items:
+            self._select_camera(next(c for c in CAMERAS if c["id"] == self.current_cam["id"]))
+        elif CAMERAS:
+            self._select_camera(CAMERAS[0])
+
+        self.status_bar.showMessage("設定を更新しました")
+
+    # ── モード切替 ──────────────────────────────────────
+    def _make_mode_btn(self, text):
+        btn = QPushButton(text)
+        btn.setFixedSize(72, 32)
+        return btn
+
+    def _style_mode_btn(self, btn, active):
+        if active:
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: rgba(0,212,255,0.15);
+                    border: 1.5px solid {C['accent']};
+                    border-radius: 8px;
+                    color: {C['accent']};
+                    font-size: 12px; font-weight: 700;
+                }}
+            """)
+        else:
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent;
+                    border: 1.5px solid {C['border']};
+                    border-radius: 8px;
+                    color: {C['muted']};
+                    font-size: 12px; font-weight: 600;
+                }}
+                QPushButton:hover {{
+                    border-color: {C['accent']};
+                    color: {C['accent']};
+                }}
+            """)
+
+    def _update_mode_btns(self):
+        self._style_mode_btn(self.srt_mode_btn,  self._current_mode == "srt")
+        self._style_mode_btn(self.rtsp_mode_btn, self._current_mode == "rtsp")
+
+    def _set_mode(self, mode):
+        if not self.current_cam or mode == self._current_mode:
+            return
+        url = self.url_input.text().strip()
+        self._current_mode = mode
+        self._update_mode_btns()
+        w = ApiWorker(f"{url}/settings/mode", "POST", {"mode": mode})
+        w.result.connect(lambda ok, msg: self.status_bar.showMessage(
+            f"✓ モード: {mode.upper()}" if ok else f"✗ モード切替失敗 — {msg}"))
+        self._workers.append(w)
+        w.start()
+
+    # ── ストリームURL表示 ────────────────────────────────
     def _start_viewer(self):
-        """SRT URLを表示"""
         pi_url = self.url_input.text().strip()
-        pi_ip = pi_url.replace("http://", "").split(":")[0]
-        srt_url = f"srt://{pi_ip}:{SRT_LISTEN_PORT}?mode=caller&latency={SRT_LATENCY}"
-        self.srt_url_label.setText(srt_url)
+        pi_ip  = pi_url.replace("http://", "").split(":")[0]
+        if self._current_mode == "rtsp":
+            stream_url = f"rtsp://{pi_ip}:{RTSP_PORT}/{RTSP_PATH}"
+            hint = "▶ RTSP配信中 — OBS / VLC 等で受信してください"
+        else:
+            stream_url = f"srt://{pi_ip}:{SRT_LISTEN_PORT}?mode=caller&latency={SRT_LATENCY}"
+            hint = "▶ SRT配信中 — OBS 等で受信してください"
+        self.srt_url_label.setText(stream_url)
         self.srt_url_label.setStyleSheet(f"""
-            font-size: 11px;
-            color: {C['accent']};
-            background: {C['panel']};
-            border: 1px solid {C['accent']};
-            border-radius: 6px;
-            padding: 6px 10px;
+            font-size: 11px; color: {C['accent']};
+            background: {C['panel']}; border: 1px solid {C['accent']};
+            border-radius: 6px; padding: 6px 10px;
         """)
-        self.status_bar.showMessage("▶ SRT配信中 — OBS等で受信してください")
+        self.status_bar.showMessage(hint)
 
     def _stop_viewer(self):
-        self.srt_url_label.setText("SRT: —")
+        self.srt_url_label.setText("URL: —")
         self.srt_url_label.setStyleSheet(f"""
-            font-size: 11px;
-            color: {C['muted']};
-            background: {C['panel']};
-            border: 1px solid {C['border']};
-            border-radius: 6px;
-            padding: 6px 10px;
+            font-size: 11px; color: {C['muted']};
+            background: {C['panel']}; border: 1px solid {C['border']};
+            border-radius: 6px; padding: 6px 10px;
         """)
 
     def closeEvent(self, event):
@@ -864,15 +1116,11 @@ class MainWindow(QMainWindow):
         self.current_cam = cam
         for cid, item in self.cam_items.items():
             item.set_selected(cid == cam["id"])
-
         self.cam_title.setText(cam["name"])
         self.cam_id_label.setText(f"ID: {cam['id']}")
-
-        state = self.cam_states[cam["id"]]
+        state = self.cam_states.get(cam["id"], {"streaming": False, "url": cam["url"]})
         self.url_input.setText(state["url"])
-
-        streaming = state["streaming"]
-        self._update_stream_ui(streaming)
+        self._update_stream_ui(state["streaming"])
         self.status_dot.set_unknown()
         self.status_label.setText("未確認")
         self.status_bar.showMessage(f"{cam['name']} を選択中")
@@ -882,6 +1130,8 @@ class MainWindow(QMainWindow):
             return
         self.start_btn.setEnabled(not streaming)
         self.stop_btn.setEnabled(streaming)
+        self.srt_mode_btn.setEnabled(not streaming)
+        self.rtsp_mode_btn.setEnabled(not streaming)
         if streaming:
             self.stream_status.setText("● LIVE")
             self.stream_status.setStyleSheet(f"font-size: 12px; color: {C['green']}; font-weight: 700; letter-spacing: 1px;")
@@ -908,7 +1158,6 @@ class MainWindow(QMainWindow):
         self.status_label.setText("確認中...")
         self.ping_btn.setEnabled(False)
         self.status_bar.showMessage(f"接続確認中: {url}/ping")
-
         w = ApiWorker(f"{url}/ping", timeout=3)
         w.result.connect(self._on_ping)
         self._workers.append(w)
@@ -933,8 +1182,7 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("ストリーム開始中...")
         res = self.res_combo.currentText()
         fps = self.fps_combo.currentText().replace("fps", "")
-        w = ApiWorker(f"{url}/stream/start", "POST",
-                      {"resolution": res, "fps": int(fps)}, timeout=5)
+        w = ApiWorker(f"{url}/stream/start", "POST", {"resolution": res, "fps": int(fps)}, timeout=5)
         w.result.connect(self._on_start)
         self._workers.append(w)
         w.start()
@@ -944,7 +1192,6 @@ class MainWindow(QMainWindow):
             self.cam_states[self.current_cam["id"]]["streaming"] = True
             self._update_stream_ui(True)
             self.status_bar.showMessage(f"✓ ストリーム開始 — {msg}")
-            # ビューア起動（少し遅延してffmpegが接続するのを待つ）
             QTimer.singleShot(1500, self._start_viewer)
         else:
             self.status_bar.showMessage(f"✗ 開始失敗 — {msg}")
@@ -968,7 +1215,7 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar.showMessage(f"✗ 停止失敗 — {msg}")
 
-    # ── 解像度・FPS適用 ─────────────────────────────────
+    # ── 解像度・FPS・ビットレート適用 ──────────────────
     def _apply_resolution(self):
         if not self.current_cam:
             return
@@ -1005,12 +1252,11 @@ class MainWindow(QMainWindow):
     def _apply_mac_ip(self):
         if not self.current_cam:
             return
-        url = self.url_input.text().strip()
+        url    = self.url_input.text().strip()
         mac_ip = self.mac_ip_input.text().strip()
         if not mac_ip:
             self.status_bar.showMessage("✗ Mac IPを入力してください")
             return
-        # グローバル変数も更新
         global MAC_IP
         MAC_IP = mac_ip
         w = ApiWorker(f"{url}/settings/mac_ip", "POST", {"mac_ip": mac_ip})
@@ -1024,15 +1270,14 @@ class MainWindow(QMainWindow):
         self.zoom_label.setText(f"{val/100:.1f}×")
 
     def _adjust_zoom(self, delta):
-        v = self.zoom_slider.value() + delta
-        v = max(100, min(400, v))
+        v = max(100, min(400, self.zoom_slider.value() + delta))
         self.zoom_slider.setValue(v)
         self._zoom_timer.start(300)
 
     def _apply_zoom(self):
         if not self.current_cam:
             return
-        url = self.url_input.text().strip()
+        url  = self.url_input.text().strip()
         zoom = self.zoom_slider.value() / 100.0
         w = ApiWorker(f"{url}/settings/zoom", "POST", {"zoom": zoom})
         w.result.connect(lambda ok, msg: self.status_bar.showMessage(
@@ -1045,7 +1290,6 @@ class MainWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Pi Camera Controller")
-
     win = MainWindow()
     win.show()
     sys.exit(app.exec())
